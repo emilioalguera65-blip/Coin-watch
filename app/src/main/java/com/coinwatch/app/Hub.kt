@@ -1,7 +1,11 @@
 package com.coinwatch.app
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 data class Coin(val id: String, val sym: String, val name: String, val dp: Int)
 
@@ -14,19 +18,51 @@ class CoinState {
     var signal: Signal? = null
 }
 
+/** One shared HTTP client for the whole app. */
+object Net {
+    const val REST = "https://api.exchange.coinbase.com/"
+
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    fun get(url: String): String {
+        val req = Request.Builder().url(url).header("User-Agent", "CoinWatch/1.0").build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
+            return r.body?.string() ?: ""
+        }
+    }
+}
+
 /** Shared live state between the background service and the screen. */
 object Hub {
-    val coins = listOf(
+    val DEFAULT = listOf(
         Coin("XRP-USD", "XRP", "XRP", 4),
         Coin("SOL-USD", "SOL", "Solana", 2),
         Coin("ADA-USD", "ADA", "Cardano", 4),
     )
-    val state: Map<String, CoinState> = coins.associate { it.id to CoinState() }
+    const val MAX_COINS = 10
+
+    @Volatile var coins: List<Coin> = DEFAULT
+    private val state = ConcurrentHashMap<String, CoinState>()
 
     @Volatile var connected = false
     @Volatile var serviceRunning = false
     @Volatile var historyVersion = 0
     @Volatile var listener: (() -> Unit)? = null
+    @Volatile var coinsListener: (() -> Unit)? = null
+    @Volatile private var loaded = false
+
+    fun load() {
+        if (loaded) return
+        loaded = true
+        coins = Store.coins()
+    }
+
+    fun st(id: String): CoinState = state.getOrPut(id) { CoinState() }
 
     fun changed() {
         listener?.invoke()
@@ -34,10 +70,44 @@ object Hub {
 
     fun coin(id: String): Coin? = coins.firstOrNull { it.id == id }
 
+    fun addCoin(c: Coin) {
+        synchronized(this) {
+            if (coins.any { it.id == c.id }) return
+            coins = coins + c
+            Store.saveCoins(coins)
+        }
+        coinsListener?.invoke()
+        changed()
+    }
+
+    fun removeCoin(id: String) {
+        synchronized(this) {
+            if (coins.size <= 1) return
+            coins = coins.filter { it.id != id }
+            Store.saveCoins(coins)
+            state.remove(id)
+        }
+        coinsListener?.invoke()
+        changed()
+    }
+
+    /** Value of everything the user owns at live prices, or null if nothing is entered. */
+    fun portfolioTotal(): Double? {
+        var total = 0.0
+        var any = false
+        for (c in coins) {
+            val qty = Store.holding(c.id)?.first ?: continue
+            val p = st(c.id).price ?: continue
+            total += qty * p
+            any = true
+        }
+        return if (any) total else null
+    }
+
     fun stateJson(): String = synchronized(this) {
         val list = JSONArray()
         for (c in coins) {
-            val s = state.getValue(c.id)
+            val s = st(c.id)
             val o = JSONObject()
             o.put("id", c.id)
             o.put("sym", c.sym)
@@ -57,6 +127,16 @@ object Hub {
                 so.put("reasons", JSONArray(sig.reasons))
                 o.put("signal", so)
             }
+            Store.holding(c.id)?.let { (qty, cost) ->
+                val h = JSONObject().put("qty", qty)
+                cost?.let { h.put("cost", it) }
+                o.put("holding", h)
+            }
+            val (above, below) = Store.target(c.id)
+            val t = JSONObject()
+            above?.let { t.put("above", it) }
+            below?.let { t.put("below", it) }
+            o.put("target", t)
             list.put(o)
         }
         val root = JSONObject()
@@ -64,6 +144,7 @@ object Hub {
         root.put("connected", connected)
         root.put("watching", serviceRunning)
         root.put("historyVersion", historyVersion)
+        root.put("maxCoins", MAX_COINS)
         root.toString()
     }
 }

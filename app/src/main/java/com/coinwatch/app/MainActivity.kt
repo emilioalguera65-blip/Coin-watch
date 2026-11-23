@@ -11,17 +11,18 @@ import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import java.math.BigDecimal
 
 class MainActivity : Activity() {
 
     private lateinit var web: WebView
-    private lateinit var store: Store
     @Volatile private var pending = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = Store(this)
+        Store.init(this)
 
         web = WebView(this)
         web.setBackgroundColor(Color.parseColor("#0F1115"))
@@ -68,18 +69,61 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.cwUpdate && window.cwUpdate(" + Hub.stateJson() + ")", null)
     }
 
+    private fun num(s: String): Double? = s.trim().replace(",", "").replace("$", "").toDoubleOrNull()
+
     /** Functions the page can call as Native.something(). */
     inner class Bridge {
         @JavascriptInterface fun state(): String = Hub.stateJson()
-        @JavascriptInterface fun history(): String = store.historyJson()
-        @JavascriptInterface fun clearHistory() { store.clearHistory() }
-        @JavascriptInterface fun threshold(): Double = store.threshold
-        @JavascriptInterface fun setThreshold(v: Double) { store.threshold = v }
-        @JavascriptInterface fun alertsOn(): Boolean = store.alertsOn
-        @JavascriptInterface fun setAlerts(on: Boolean) { store.alertsOn = on }
+        @JavascriptInterface fun history(): String = Store.historyJson()
+        @JavascriptInterface fun clearHistory() { Store.clearHistory() }
+        @JavascriptInterface fun threshold(): Double = Store.threshold
+        @JavascriptInterface fun setThreshold(v: Double) { Store.threshold = v }
+        @JavascriptInterface fun alertsOn(): Boolean = Store.alertsOn
+        @JavascriptInterface fun setAlerts(on: Boolean) { Store.alertsOn = on }
         @JavascriptInterface fun startWatching() { runOnUiThread { startWatch() } }
         @JavascriptInterface fun stopWatching() {
             runOnUiThread { stopService(Intent(this@MainActivity, CoinService::class.java)) }
+        }
+
+        @JavascriptInterface fun setHolding(id: String, qty: String, cost: String) {
+            Store.setHolding(id, num(qty), num(cost))
+            Hub.changed()
+        }
+
+        @JavascriptInterface fun setTarget(id: String, above: String, below: String) {
+            Store.setTarget(id, num(above), num(below))
+            Hub.changed()
+        }
+
+        @JavascriptInterface fun removeCoin(id: String) {
+            Store.setHolding(id, null, null)
+            Store.setTarget(id, null, null)
+            Hub.removeCoin(id)
+        }
+
+        /** Checks Coinbase lists the coin in US dollars. Returns "" when added, otherwise a message. */
+        @JavascriptInterface fun addCoin(raw: String): String {
+            val sym = raw.trim().uppercase().removeSuffix("-USD").filter { it.isLetterOrDigit() }
+            if (sym.isEmpty()) return "Type a coin symbol, like BTC."
+            val id = "$sym-USD"
+            if (Hub.coins.any { it.id == id }) return "$sym is already on your list."
+            if (Hub.coins.size >= Hub.MAX_COINS) return "You can track up to ${Hub.MAX_COINS} coins."
+            val product = try {
+                JSONObject(Net.get("${Net.REST}products/$id"))
+            } catch (e: Exception) {
+                return "Coinbase doesn't trade $sym in US dollars. Check the symbol."
+            }
+            if (product.optBoolean("trading_disabled", false) || product.optString("status") == "delisted") {
+                return "$sym trading is paused on Coinbase right now."
+            }
+            val dp = try {
+                BigDecimal(product.optString("quote_increment", "0.01")).stripTrailingZeros().scale().coerceIn(2, 8)
+            } catch (e: Exception) { 4 }
+            val name = try {
+                JSONObject(Net.get("${Net.REST}currencies/$sym")).optString("name", sym).ifBlank { sym }
+            } catch (e: Exception) { sym }
+            Hub.addCoin(Coin(id, sym, name, dp))
+            return ""
         }
     }
 }

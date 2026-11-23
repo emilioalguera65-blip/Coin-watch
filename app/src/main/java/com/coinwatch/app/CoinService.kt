@@ -16,7 +16,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -24,32 +23,27 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.min
 
 /**
  * Runs in the background: streams live prices from Coinbase, refreshes
- * hourly candles every 5 minutes, works out signals, logs ups and dips
- * and sends notifications even when the app is closed.
+ * hourly candles every 5 minutes, works out signals, logs ups and dips,
+ * checks price alerts and sends notifications even when the app is closed.
  */
 class CoinService : Service() {
 
-    private val client = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
     private val main = Handler(Looper.getMainLooper())
-    private lateinit var store: Store
     private var ws: WebSocket? = null
     @Volatile private var running = false
+    @Volatile private var subscribed: Set<String> = emptySet()
     private var backoff = 1000L
     private var lastStatus = 0L
     private var nextId = 100
 
     private val refresh = object : Runnable {
         override fun run() {
-            loadCandles()
+            loadCandles(Hub.coins)
             main.postDelayed(this, 5 * 60 * 1000L)
         }
     }
@@ -58,7 +52,7 @@ class CoinService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        store = Store(this)
+        Store.init(this)
         createChannels()
     }
 
@@ -69,7 +63,7 @@ class CoinService : Service() {
         }
         try {
             ServiceCompat.startForeground(
-                this, STATUS_ID, statusNotification("Watching XRP · SOL · ADA"),
+                this, STATUS_ID, statusNotification("Watching your coins"),
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             )
         } catch (e: Exception) {
@@ -80,6 +74,7 @@ class CoinService : Service() {
         if (!running) {
             running = true
             Hub.serviceRunning = true
+            Hub.coinsListener = { onCoinsChanged() }
             connect()
             main.post(refresh)
             Hub.changed()
@@ -91,6 +86,7 @@ class CoinService : Service() {
         running = false
         Hub.serviceRunning = false
         Hub.connected = false
+        Hub.coinsListener = null
         main.removeCallbacksAndMessages(null)
         ws?.close(1000, null)
         ws = null
@@ -100,19 +96,25 @@ class CoinService : Service() {
 
     // ---------- live prices ----------
 
+    private fun subMessage(type: String, ids: Collection<String>): String {
+        val arr = JSONArray()
+        ids.forEach { arr.put(it) }
+        return JSONObject()
+            .put("type", type)
+            .put("product_ids", arr)
+            .put("channels", JSONArray().put("ticker"))
+            .toString()
+    }
+
     private fun connect() {
         val req = Request.Builder().url(WS_URL).build()
-        ws = client.newWebSocket(req, object : WebSocketListener() {
+        ws = Net.client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 backoff = 1000L
                 Hub.connected = true
-                val ids = JSONArray()
-                Hub.coins.forEach { ids.put(it.id) }
-                val sub = JSONObject()
-                    .put("type", "subscribe")
-                    .put("product_ids", ids)
-                    .put("channels", JSONArray().put("ticker"))
-                webSocket.send(sub.toString())
+                val ids = Hub.coins.map { it.id }.toSet()
+                webSocket.send(subMessage("subscribe", ids))
+                subscribed = ids
                 Hub.changed()
             }
 
@@ -139,18 +141,35 @@ class CoinService : Service() {
         main.postDelayed({ if (running) connect() }, wait)
     }
 
+    /** A coin was added or removed on the screen. */
+    private fun onCoinsChanged() {
+        val want = Hub.coins.map { it.id }.toSet()
+        val added = want - subscribed
+        val removed = subscribed - want
+        val socket = ws
+        if (socket != null && Hub.connected) {
+            if (added.isNotEmpty()) socket.send(subMessage("subscribe", added))
+            if (removed.isNotEmpty()) socket.send(subMessage("unsubscribe", removed))
+            subscribed = want
+        }
+        val newCoins = Hub.coins.filter { it.id in added }
+        if (newCoins.isNotEmpty()) loadCandles(newCoins)
+    }
+
     private fun handleTick(text: String) {
         val m = try { JSONObject(text) } catch (e: Exception) { return }
         if (m.optString("type") != "ticker") return
         val id = m.optString("product_id")
-        val st = Hub.state[id] ?: return
+        if (Hub.coin(id) == null) return
         val price = m.optString("price").toDoubleOrNull() ?: return
+        val st = Hub.st(id)
         synchronized(Hub) {
             st.price = price
             m.optString("open_24h").toDoubleOrNull()?.let { st.open = it }
             m.optString("high_24h").toDoubleOrNull()?.let { st.high = it }
             m.optString("low_24h").toDoubleOrNull()?.let { st.low = it }
         }
+        checkTargets(id, price)
         checkMove(id, price)
         evaluate(id)
         updateStatus()
@@ -159,18 +178,18 @@ class CoinService : Service() {
 
     // ---------- hourly candles ----------
 
-    private fun loadCandles() {
+    private fun loadCandles(list: List<Coin>) {
         Thread {
-            for (c in Hub.coins) {
+            for (c in list) {
                 try {
-                    val candles = JSONArray(get("$REST${c.id}/candles?granularity=3600"))
+                    val candles = JSONArray(Net.get("${Net.REST}products/${c.id}/candles?granularity=3600"))
                     val closes = ArrayList<Double>()
                     // newest first: [time, low, high, open, close, volume]
                     for (i in candles.length() - 1 downTo 0) {
                         closes.add(candles.getJSONArray(i).getDouble(4))
                     }
-                    val stats = JSONObject(get("$REST${c.id}/stats"))
-                    val st = Hub.state.getValue(c.id)
+                    val stats = JSONObject(Net.get("${Net.REST}products/${c.id}/stats"))
+                    val st = Hub.st(c.id)
                     synchronized(Hub) {
                         st.closes = closes
                         stats.optString("open").toDoubleOrNull()?.let { st.open = it }
@@ -187,19 +206,26 @@ class CoinService : Service() {
         }.start()
     }
 
-    private fun get(url: String): String {
-        val req = Request.Builder().url(url).header("User-Agent", "CoinWatch/1.0").build()
-        client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}")
-            return r.body?.string() ?: ""
+    // ---------- price alerts, signals and moves ----------
+
+    private fun checkTargets(id: String, price: Double) {
+        val c = Hub.coin(id) ?: return
+        val (above, below) = Store.target(id)
+        if (above != null && price >= above) {
+            Store.clearTarget(id, "above")
+            logEvent(id, "tg", price, "${c.sym} hit your ${money(above, c.dp)} alert (went above)")
+            alert("${c.sym} is above ${money(above, c.dp)}", "Now ${money(price, c.dp)} — your price alert", force = true)
+        }
+        if (below != null && price <= below) {
+            Store.clearTarget(id, "below")
+            logEvent(id, "tg", price, "${c.sym} hit your ${money(below, c.dp)} alert (went below)")
+            alert("${c.sym} is below ${money(below, c.dp)}", "Now ${money(price, c.dp)} — your price alert", force = true)
         }
     }
 
-    // ---------- signals and moves ----------
-
     private fun evaluate(id: String) {
         val c = Hub.coin(id) ?: return
-        val st = Hub.state[id] ?: return
+        val st = Hub.st(id)
         var changedTo: Signal? = null
         synchronized(Hub) {
             val price = st.price ?: return
@@ -221,19 +247,19 @@ class CoinService : Service() {
 
     private fun checkMove(id: String, price: Double) {
         val c = Hub.coin(id) ?: return
-        val pivot = store.pivot(id)
+        val pivot = Store.pivot(id)
         if (pivot == null || pivot <= 0.0) {
-            store.setPivot(id, price)
+            Store.setPivot(id, price)
             return
         }
         val ch = (price - pivot) / pivot * 100.0
-        if (abs(ch) >= store.threshold) {
+        if (abs(ch) >= Store.threshold) {
             val up = ch > 0
             val pct = String.format(Locale.US, "%.2f", abs(ch))
             logEvent(id, if (up) "up" else "dn", price,
                 "${c.sym} ${if (up) "up" else "dipped"} $pct% from ${money(pivot, c.dp)}")
             alert("${c.sym} ${if (up) "▲ up" else "▼ dip"} $pct%", "Now ${money(price, c.dp)}")
-            store.setPivot(id, price)
+            Store.setPivot(id, price)
         }
     }
 
@@ -244,7 +270,7 @@ class CoinService : Service() {
             .put("type", type)
             .put("price", price)
             .put("text", text)
-        store.addEvent(e)
+        Store.addEvent(e)
     }
 
     // ---------- notifications ----------
@@ -270,6 +296,7 @@ class CoinService : Service() {
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Coin Watch")
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent())
@@ -286,19 +313,21 @@ class CoinService : Service() {
         val now = System.currentTimeMillis()
         if (now - lastStatus < 10_000L || !canNotify()) return
         lastStatus = now
-        val text = synchronized(Hub) {
+        val prices = synchronized(Hub) {
             Hub.coins.joinToString("  ·  ") { c ->
-                val p = Hub.state.getValue(c.id).price
+                val p = Hub.st(c.id).price
                 "${c.sym} ${if (p == null) "—" else money(p, c.dp)}"
             }
         }
+        val total = Hub.portfolioTotal()
+        val text = if (total != null) "Portfolio ${money(total, 2)}  ·  $prices" else prices
         try {
             NotificationManagerCompat.from(this).notify(STATUS_ID, statusNotification(text))
         } catch (e: SecurityException) { }
     }
 
-    private fun alert(title: String, body: String) {
-        if (!store.alertsOn || !canNotify()) return
+    private fun alert(title: String, body: String, force: Boolean = false) {
+        if ((!Store.alertsOn && !force) || !canNotify()) return
         val n = NotificationCompat.Builder(this, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
@@ -316,7 +345,6 @@ class CoinService : Service() {
     companion object {
         const val ACTION_STOP = "com.coinwatch.app.STOP"
         private const val WS_URL = "wss://ws-feed.exchange.coinbase.com"
-        private const val REST = "https://api.exchange.coinbase.com/products/"
         private const val CH_STATUS = "status"
         private const val CH_ALERTS = "alerts"
         private const val STATUS_ID = 1
