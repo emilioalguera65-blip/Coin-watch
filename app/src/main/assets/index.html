@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coin Watch</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#262b35;--ink:#eef1f6;--mute:#8b93a3;--up:#22c55e;--dn:#ef4444;--hold:#eab308}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,Roboto,sans-serif;overflow-x:clip}
+.wrap{max-width:1100px;margin:0 auto;padding:16px 14px 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:28px;line-height:1.05;margin:0;font-weight:800}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--mute);background:var(--card);border:1px solid var(--line);padding:6px 12px;border-radius:999px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--mute)}
+.live .dot{background:var(--up);box-shadow:0 0 0 4px #22c55e33}
+.bad .dot{background:var(--dn)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
+.coin{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px;border-top:4px solid var(--c)}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.name{font-weight:800;font-size:18px}.sym{color:var(--mute);font-size:13px;margin-left:6px}
+.price{font-size:clamp(28px,8vw,38px);font-weight:800;line-height:1.05;white-space:nowrap;transition:color .4s}
+.flash-up{color:var(--up)}.flash-dn{color:var(--dn)}
+.chg{font-weight:700;white-space:nowrap}.chg.up{color:var(--up)}.chg.dn{color:var(--dn)}
+.spark{position:relative;height:80px}.spark svg{position:absolute;inset:0;width:100%;height:100%}
+.sig{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.badge{font-weight:800;font-size:14px;padding:6px 12px;border-radius:8px;white-space:nowrap}
+.badge.buy{background:#22c55e22;color:var(--up)}.badge.sell{background:#ef444422;color:var(--dn)}.badge.hold{background:#eab30822;color:var(--hold)}
+.why{font-size:13px;color:var(--mute)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:13px;color:var(--mute)}
+.stats b{display:block;color:var(--ink);font-size:14px;white-space:nowrap}
+section{margin-top:22px}
+h2{font-size:20px;margin:0 0 10px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button,select{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:#1f2430;color:var(--ink)}
+button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.log{list-style:none;margin:12px 0 0;padding:0}
+.log li{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:10px 4px;border-top:1px solid var(--line);font-size:14px}
+.ic{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-weight:800}
+.ic.up{background:#22c55e22;color:var(--up)}.ic.dn{background:#ef444422;color:var(--dn)}.ic.sg{background:#eab30822;color:var(--hold)}
+.t{color:var(--mute);font-size:12px;white-space:nowrap;text-align:right}
+.empty{color:var(--mute);padding:14px 4px}
+.note{font-size:13px;color:var(--mute);margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Coin Watch</h1>
+    <span class="pill" id="status"><span class="dot"></span><span id="statusTxt">Connecting…</span></span>
+  </header>
+
+  <div class="grid" id="cards"></div>
+
+  <section>
+    <h2>Alerts</h2>
+    <div class="panel row">
+      <button id="alertBtn" type="button">Alerts on</button>
+      <button id="watchBtn" type="button">Stop background watching</button>
+      <label for="thr" style="font-size:14px;color:var(--mute)">Log a move every</label>
+      <select id="thr">
+        <option value="0.5">0.5%</option><option value="1">1%</option>
+        <option value="2">2%</option><option value="3">3%</option><option value="5">5%</option>
+      </select>
+    </div>
+  </section>
+
+  <section>
+    <h2>History of ups and dips</h2>
+    <div class="panel">
+      <div class="row" id="filters">
+        <button class="chip" aria-pressed="true" data-f="all" type="button">All</button>
+        <button class="chip" aria-pressed="false" data-f="XRP-USD" type="button">XRP</button>
+        <button class="chip" aria-pressed="false" data-f="SOL-USD" type="button">SOL</button>
+        <button class="chip" aria-pressed="false" data-f="ADA-USD" type="button">ADA</button>
+        <button id="clear" type="button" style="margin-left:auto">Clear</button>
+      </div>
+      <ul class="log" id="log"></ul>
+    </div>
+  </section>
+
+  <p class="note">Prices stream live from Coinbase, even with the app closed, while background watching is on. Signals come from RSI, Bollinger Bands and moving averages on hourly candles. They are rules of thumb, not financial advice — a coin can keep falling after a "buy" signal and keep rising after a "sell" one.</p>
+</div>
+
+<script>
+{
+const N=window.Native;
+const COLORS={'XRP-USD':'#c9d1d9','SOL-USD':'#9945FF','ADA-USD':'#3468ff'};
+const fmt=(v,dp)=>v==null?'—':'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:dp,maximumFractionDigits:dp});
+let built=false,last={},histVer=-1,filter='all',lastState=null;
+
+function build(coins){
+  document.getElementById('cards').innerHTML=coins.map(k=>`
+   <article class="coin" style="--c:${COLORS[k.id]||'#888'}">
+    <div class="top"><span><span class="name">${k.name}</span><span class="sym">${k.sym}</span></span><span class="chg" id="chg-${k.sym}">—</span></div>
+    <div class="price" id="p-${k.sym}">—</div>
+    <div class="spark"><svg id="sp-${k.sym}"></svg></div>
+    <div class="sig"><span class="badge hold" id="b-${k.sym}">Loading…</span><span class="why" id="w-${k.sym}"></span></div>
+    <div class="stats">
+     <div>24h low<b id="lo-${k.sym}">—</b></div>
+     <div>24h high<b id="hi-${k.sym}">—</b></div>
+     <div>RSI (14h)<b id="rsi-${k.sym}">—</b></div>
+    </div>
+   </article>`).join('');
+  built=true;
+}
+
+function spark(k){
+  const svg=document.getElementById('sp-'+k.sym);
+  const a=(k.spark||[]).slice();if(k.price!=null&&a.length)a[a.length-1]=k.price;
+  const W=svg.clientWidth,H=svg.clientHeight;if(a.length<2||!W)return;
+  const mn=Math.min(...a),mx=Math.max(...a),rg=mx-mn||1;
+  const pts=a.map((v,i)=>[i/(a.length-1)*W,4+(1-(v-mn)/rg)*(H-8)]);
+  const d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+','+p[1].toFixed(1)).join('');
+  const col=a[a.length-1]>=a[0]?'#22c55e':'#ef4444',c=COLORS[k.id]||'#888',lp=pts[pts.length-1];
+  svg.innerHTML=`<defs><linearGradient id="g-${k.sym}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity=".35"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient></defs>
+   <path d="${d}L${W},${H}L0,${H}Z" fill="url(#g-${k.sym})"/>
+   <path d="${d}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>
+   <circle cx="${lp[0]}" cy="${lp[1]}" r="3.5" fill="${col}"/>`;
+}
+
+function render(s){
+  lastState=s;
+  if(!built)build(s.coins);
+  const st=document.getElementById('status'),tx=document.getElementById('statusTxt');
+  if(!s.watching){st.className='pill bad';tx.textContent='Paused'}
+  else if(s.connected){st.className='pill live';tx.textContent='Live'}
+  else{st.className='pill bad';tx.textContent='Reconnecting…'}
+  document.getElementById('watchBtn').textContent=s.watching?'Stop background watching':'Start background watching';
+
+  for(const k of s.coins){
+    const p=document.getElementById('p-'+k.sym),prev=last[k.id];
+    p.textContent=fmt(k.price,k.dp);
+    if(prev!=null&&k.price!=null&&k.price!==prev){
+      p.classList.remove('flash-up','flash-dn');p.classList.add(k.price>prev?'flash-up':'flash-dn');
+      clearTimeout(p._t);p._t=setTimeout(()=>p.classList.remove('flash-up','flash-dn'),700);
+    }
+    last[k.id]=k.price;
+    if(k.open&&k.price!=null){
+      const c=(k.price-k.open)/k.open*100,el=document.getElementById('chg-'+k.sym);
+      el.textContent=(c>=0?'▲ +':'▼ ')+c.toFixed(2)+'% 24h';el.className='chg '+(c>=0?'up':'dn');
+    }
+    document.getElementById('lo-'+k.sym).textContent=fmt(k.low,k.dp);
+    document.getElementById('hi-'+k.sym).textContent=fmt(k.high,k.dp);
+    const b=document.getElementById('b-'+k.sym);
+    if(k.signal){
+      b.className='badge '+k.signal.kind;
+      b.textContent=k.signal.kind==='buy'?'Buy zone':k.signal.kind==='sell'?'Sell zone':'Hold / wait';
+      document.getElementById('w-'+k.sym).textContent=(k.signal.reasons||[]).join(' · ');
+      document.getElementById('rsi-'+k.sym).textContent=k.signal.rsi==null?'—':Math.round(k.signal.rsi);
+    }
+    spark(k);
+  }
+  if(s.historyVersion!==histVer){histVer=s.historyVersion;renderLog()}
+}
+
+function renderLog(){
+  let h=[];try{h=JSON.parse(N.history())}catch(e){}
+  const items=h.filter(e=>filter==='all'||e.coin===filter);
+  const ul=document.getElementById('log');
+  if(!items.length){ul.innerHTML='<li class="empty">No moves logged yet. Every rise or dip past your setting shows up here — even ones that happen while the app is closed.</li>';return}
+  ul.innerHTML=items.map(e=>{
+    const d=new Date(e.t);
+    const when=d.toLocaleDateString([], {month:'short',day:'numeric'})+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+    const ic=e.type==='up'?'▲':e.type==='dn'?'▼':'!';
+    const li=document.createElement('li');
+    li.innerHTML=`<span class="ic ${e.type}">${ic}</span><span></span><span class="t">${when}</span>`;
+    li.children[1].textContent=e.text;
+    return li.outerHTML;
+  }).join('');
+}
+
+if(!N){
+  document.getElementById('cards').innerHTML='<p class="empty">Open this inside the Coin Watch Android app.</p>';
+}else{
+  window.cwUpdate=render;
+  try{render(JSON.parse(N.state()))}catch(e){}
+
+  const thr=document.getElementById('thr');
+  thr.value=String(N.threshold()).replace(/\.0$/,'');
+  thr.addEventListener('change',()=>N.setThreshold(Number(thr.value)));
+
+  const aBtn=document.getElementById('alertBtn');
+  const paintA=()=>{const on=N.alertsOn();aBtn.textContent=on?'Alerts on':'Alerts off';aBtn.classList.toggle('on',on)};
+  paintA();
+  aBtn.addEventListener('click',()=>{N.setAlerts(!N.alertsOn());paintA()});
+
+  document.getElementById('watchBtn').addEventListener('click',()=>{
+    if(lastState&&lastState.watching)N.stopWatching();else N.startWatching();
+  });
+
+  document.getElementById('filters').addEventListener('click',ev=>{
+    const b=ev.target.closest('.chip');if(!b)return;
+    filter=b.dataset.f;
+    document.querySelectorAll('.chip').forEach(c=>c.setAttribute('aria-pressed',String(c===b)));
+    renderLog();
+  });
+  const clr=document.getElementById('clear');
+  clr.addEventListener('click',()=>{
+    if(clr.dataset.arm){N.clearHistory();renderLog();clr.textContent='Clear';delete clr.dataset.arm;return}
+    clr.dataset.arm='1';clr.textContent='Tap again to clear';
+    setTimeout(()=>{clr.textContent='Clear';delete clr.dataset.arm},3000);
+  });
+  new ResizeObserver(()=>{if(lastState)lastState.coins.forEach(spark)}).observe(document.body);
+}
+}
+</script>
+</body>
+</html>
