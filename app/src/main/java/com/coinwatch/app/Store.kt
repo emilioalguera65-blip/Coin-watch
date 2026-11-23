@@ -38,7 +38,61 @@ object Store {
         get() = p.getBoolean("alerts", true)
         set(v) { p.edit().putBoolean("alerts", v).apply() }
 
-    fun pivot(id: String): Double? = p.getString("pv_$id", null)?.toDoubleOrNull()
+    // ---------- schedule settings (big moves, daily checks, quiet hours, weekly summary) ----------
+
+    private val DEFAULTS = linkedMapOf(
+        "bigOn" to "1", "bigPct" to "5",
+        "dailyOn" to "0", "morning" to "08:00", "evening" to "21:00",
+        "quietOn" to "1", "quietStart" to "23:00", "quietEnd" to "07:00",
+        "weeklyOn" to "1",
+    )
+
+    fun cfg(key: String): String = p.getString("cfg_$key", DEFAULTS[key] ?: "") ?: (DEFAULTS[key] ?: "")
+
+    /** Only known settings can be changed from the screen. */
+    fun setCfg(key: String, value: String): Boolean {
+        if (!DEFAULTS.containsKey(key)) return false
+        val v = value.trim()
+        val ok = when (key) {
+            "morning", "evening", "quietStart", "quietEnd" -> Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(v)
+            "bigPct" -> (v.toDoubleOrNull() ?: 0.0) > 0
+            else -> v == "1" || v == "0"
+        }
+        if (ok) p.edit().putString("cfg_$key", v).apply()
+        return ok
+    }
+
+    fun cfgJson(): String {
+        val o = JSONObject()
+        for (k in DEFAULTS.keys) o.put(k, cfg(k))
+        return o.toString()
+    }
+
+    fun on(key: String): Boolean = cfg(key) == "1"
+
+    fun toMin(hhmm: String): Int {
+        val parts = hhmm.split(":")
+        return (parts.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (parts.getOrNull(1)?.toIntOrNull() ?: 0)
+    }
+
+    fun nowMin(): Int {
+        val c = java.util.Calendar.getInstance()
+        return c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+    }
+
+    fun inQuiet(): Boolean {
+        if (!on("quietOn")) return false
+        val s = toMin(cfg("quietStart"))
+        val e = toMin(cfg("quietEnd"))
+        val m = nowMin()
+        return if (s <= e) m in s until e else (m >= s || m < e)
+    }
+
+    /** Remembers when a scheduled message was last sent, so it goes out once. */
+    fun mark(key: String): String = p.getString("mark_$key", "") ?: ""
+    fun setMark(key: String, v: String) { p.edit().putString("mark_$key", v).apply() }
+
+    fun pivot(id: String): Double?= p.getString("pv_$id", null)?.toDoubleOrNull()
 
     fun setPivot(id: String, v: Double) {
         p.edit().putString("pv_$id", v.toString()).apply()

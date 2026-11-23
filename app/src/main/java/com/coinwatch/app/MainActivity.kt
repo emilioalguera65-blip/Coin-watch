@@ -85,6 +85,10 @@ class MainActivity : Activity() {
             runOnUiThread { stopService(Intent(this@MainActivity, CoinService::class.java)) }
         }
 
+        @JavascriptInterface fun settings(): String = Store.cfgJson()
+        @JavascriptInterface fun setSetting(key: String, value: String): Boolean = Store.setCfg(key, value)
+        @JavascriptInterface fun summary(): String = try { Summary.weekly().toString() } catch (e: Exception) { "{}" }
+
         @JavascriptInterface fun setHolding(id: String, qty: String, cost: String) {
             Store.setHolding(id, num(qty), num(cost))
             Hub.changed()

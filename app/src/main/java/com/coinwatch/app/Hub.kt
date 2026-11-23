@@ -15,6 +15,8 @@ class CoinState {
     var high: Double? = null
     var low: Double? = null
     var closes: List<Double> = emptyList()   // hourly closes, oldest first
+    var highs: List<Double> = emptyList()    // hourly highs, oldest first
+    var lows: List<Double> = emptyList()     // hourly lows, oldest first
     var signal: Signal? = null
 }
 

@@ -41,6 +41,17 @@ class CoinService : Service() {
     private var lastStatus = 0L
     private var nextId = 100
 
+    private val windows = HashMap<String, ArrayDeque<Pair<Long, Double>>>()
+    private val lastBig = HashMap<String, Long>()
+
+    /** Once a minute: daily checks and the weekly summary. */
+    private val clock = object : Runnable {
+        override fun run() {
+            try { scheduleChecks() } catch (e: Exception) { }
+            main.postDelayed(this, 60_000L)
+        }
+    }
+
     private val refresh = object : Runnable {
         override fun run() {
             loadCandles(Hub.coins)
@@ -77,6 +88,7 @@ class CoinService : Service() {
             Hub.coinsListener = { onCoinsChanged() }
             connect()
             main.post(refresh)
+            main.postDelayed(clock, 30_000L)
             Hub.changed()
         }
         return START_STICKY
@@ -171,6 +183,7 @@ class CoinService : Service() {
         }
         checkTargets(id, price)
         checkMove(id, price)
+        checkBigMove(id, price)
         evaluate(id)
         updateStatus()
         Hub.changed()
@@ -184,14 +197,21 @@ class CoinService : Service() {
                 try {
                     val candles = JSONArray(Net.get("${Net.REST}products/${c.id}/candles?granularity=3600"))
                     val closes = ArrayList<Double>()
+                    val highs = ArrayList<Double>()
+                    val lows = ArrayList<Double>()
                     // newest first: [time, low, high, open, close, volume]
                     for (i in candles.length() - 1 downTo 0) {
-                        closes.add(candles.getJSONArray(i).getDouble(4))
+                        val row = candles.getJSONArray(i)
+                        lows.add(row.getDouble(1))
+                        highs.add(row.getDouble(2))
+                        closes.add(row.getDouble(4))
                     }
                     val stats = JSONObject(Net.get("${Net.REST}products/${c.id}/stats"))
                     val st = Hub.st(c.id)
                     synchronized(Hub) {
                         st.closes = closes
+                        st.highs = highs
+                        st.lows = lows
                         stats.optString("open").toDoubleOrNull()?.let { st.open = it }
                         stats.optString("high").toDoubleOrNull()?.let { st.high = it }
                         stats.optString("low").toDoubleOrNull()?.let { st.low = it }
@@ -214,12 +234,12 @@ class CoinService : Service() {
         if (above != null && price >= above) {
             Store.clearTarget(id, "above")
             logEvent(id, "tg", price, "${c.sym} hit your ${money(above, c.dp)} alert (went above)")
-            alert("${c.sym} is above ${money(above, c.dp)}", "Now ${money(price, c.dp)} — your price alert", force = true)
+            alert("${c.sym} is above ${money(above, c.dp)}", "Now ${money(price, c.dp)} — your price alert", ignoreQuiet = true)
         }
         if (below != null && price <= below) {
             Store.clearTarget(id, "below")
             logEvent(id, "tg", price, "${c.sym} hit your ${money(below, c.dp)} alert (went below)")
-            alert("${c.sym} is below ${money(below, c.dp)}", "Now ${money(price, c.dp)} — your price alert", force = true)
+            alert("${c.sym} is below ${money(below, c.dp)}", "Now ${money(price, c.dp)} — your price alert", ignoreQuiet = true)
         }
     }
 
@@ -242,7 +262,7 @@ class CoinService : Service() {
             else -> "back to Hold"
         }
         logEvent(id, "sg", price, "${c.sym} $label")
-        alert("${c.sym} $label", "${money(price, c.dp)} — ${sig.reasons.joinToString(", ")}")
+        if (Store.alertsOn) alert("${c.sym} $label", "${money(price, c.dp)} — ${sig.reasons.joinToString(", ")}")
     }
 
     private fun checkMove(id: String, price: Double) {
@@ -258,9 +278,91 @@ class CoinService : Service() {
             val pct = String.format(Locale.US, "%.2f", abs(ch))
             logEvent(id, if (up) "up" else "dn", price,
                 "${c.sym} ${if (up) "up" else "dipped"} $pct% from ${money(pivot, c.dp)}")
-            alert("${c.sym} ${if (up) "▲ up" else "▼ dip"} $pct%", "Now ${money(price, c.dp)}")
+            if (Store.alertsOn) alert("${c.sym} ${if (up) "▲ up" else "▼ dip"} $pct%", "Now ${money(price, c.dp)}")
             Store.setPivot(id, price)
         }
+    }
+
+    /** Warns when a coin moves the set % or more within one hour. */
+    private fun checkBigMove(id: String, price: Double) {
+        if (!Store.on("bigOn")) return
+        val c = Hub.coin(id) ?: return
+        val now = System.currentTimeMillis()
+        val w = windows.getOrPut(id) { ArrayDeque() }
+        if (w.isEmpty() || now - w.last().first >= 20_000L) w.addLast(Pair(now, price))
+        while (w.isNotEmpty() && now - w.first().first > 3_600_000L) w.removeFirst()
+        if (now - (lastBig[id] ?: 0L) < 3_600_000L) return
+        val lo = w.minOf { it.second }
+        val hi = w.maxOf { it.second }
+        val limit = Store.cfg("bigPct").toDoubleOrNull() ?: 5.0
+        val upPct = (price - lo) / lo * 100
+        val dnPct = (hi - price) / hi * 100
+        val up = upPct >= limit
+        if (!up && dnPct < limit) return
+        val p = String.format(Locale.US, "%.1f", if (up) upPct else dnPct)
+        val text = "${c.sym} ${if (up) "jumped" else "dropped"} $p% in under an hour"
+        lastBig[id] = now
+        w.clear()
+        w.addLast(Pair(now, price))
+        logEvent(id, "bg", price, text)
+        alert("⚡ $text", "Now ${money(price, c.dp)} (from ${money(if (up) lo else hi, c.dp)})")
+    }
+
+    // ---------- scheduled messages ----------
+
+    private fun scheduleChecks() {
+        val cal = java.util.Calendar.getInstance()
+        val today = String.format(Locale.US, "%04d-%02d-%02d",
+            cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+        val nowMin = Store.nowMin()
+
+        if (Store.on("dailyOn") && Summary.ready()) {
+            for ((key, label) in listOf("morning" to "Morning check", "evening" to "Evening check")) {
+                val at = Store.toMin(Store.cfg(key))
+                if (nowMin >= at && nowMin - at < 120 && Store.mark(key) != today) {
+                    Store.setMark(key, today)
+                    val (title, body) = Summary.dailyText(label)
+                    digest(title, body)
+                }
+            }
+        }
+
+        if (Store.on("weeklyOn") && Summary.ready() && !Store.inQuiet()) {
+            // most recent Sunday 7 PM
+            val now = System.currentTimeMillis()
+            val sun = java.util.Calendar.getInstance()
+            sun.set(java.util.Calendar.HOUR_OF_DAY, 19)
+            sun.set(java.util.Calendar.MINUTE, 0)
+            sun.set(java.util.Calendar.SECOND, 0)
+            sun.set(java.util.Calendar.MILLISECOND, 0)
+            var guard = 0
+            while ((sun.get(java.util.Calendar.DAY_OF_WEEK) != java.util.Calendar.SUNDAY || sun.timeInMillis > now) && guard < 10) {
+                sun.add(java.util.Calendar.DAY_OF_MONTH, -1)
+                guard++
+            }
+            val key = String.format(Locale.US, "%04d-%02d-%02d",
+                sun.get(java.util.Calendar.YEAR), sun.get(java.util.Calendar.MONTH) + 1, sun.get(java.util.Calendar.DAY_OF_MONTH))
+            if (Store.mark("weekly") != key && now - sun.timeInMillis < 3L * 24 * 3600 * 1000) {
+                Store.setMark("weekly", key)
+                val (title, body) = Summary.weeklyText(Summary.weekly())
+                digest(title, body)
+            }
+        }
+    }
+
+    private fun digest(title: String, body: String) {
+        if (!canNotify()) return
+        val n = NotificationCompat.Builder(this, CH_DIGEST)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(body.lineSequence().firstOrNull() ?: "")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent())
+            .build()
+        try {
+            NotificationManagerCompat.from(this).notify(nextId++, n)
+        } catch (e: SecurityException) { }
     }
 
     private fun logEvent(id: String, type: String, price: Double, text: String) {
@@ -282,8 +384,10 @@ class CoinService : Service() {
         val alerts = NotificationChannel(CH_ALERTS, "Price alerts", NotificationManager.IMPORTANCE_HIGH)
         alerts.enableVibration(true)
         alerts.vibrationPattern = longArrayOf(0, 120, 60, 120)
+        val digests = NotificationChannel(CH_DIGEST, "Daily checks & weekly summary", NotificationManager.IMPORTANCE_DEFAULT)
         nm.createNotificationChannel(status)
         nm.createNotificationChannel(alerts)
+        nm.createNotificationChannel(digests)
     }
 
     private fun openAppIntent(): PendingIntent {
@@ -326,8 +430,9 @@ class CoinService : Service() {
         } catch (e: SecurityException) { }
     }
 
-    private fun alert(title: String, body: String, force: Boolean = false) {
-        if ((!Store.alertsOn && !force) || !canNotify()) return
+    /** Quiet hours mute everything except the price alerts the user set. */
+    private fun alert(title: String, body: String, ignoreQuiet: Boolean = false) {
+        if ((!ignoreQuiet && Store.inQuiet()) || !canNotify()) return
         val n = NotificationCompat.Builder(this, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
@@ -347,6 +452,7 @@ class CoinService : Service() {
         private const val WS_URL = "wss://ws-feed.exchange.coinbase.com"
         private const val CH_STATUS = "status"
         private const val CH_ALERTS = "alerts"
+        private const val CH_DIGEST = "digest"
         private const val STATUS_ID = 1
 
         fun money(v: Double, dp: Int): String =

@@ -66,6 +66,26 @@ button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
 .t{color:var(--mute);font-size:12px;white-space:nowrap;text-align:right}
 .empty{color:var(--mute);padding:14px 4px}
 .note{font-size:13px;color:var(--mute);margin-top:18px}
+.ic.bg{background:#f9731622;color:#fb923c}
+.set{padding:4px 14px}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.srow:first-child{border-top:0}
+.srow b{display:block;font-size:15px}.srow span{display:block;font-size:13px;color:var(--mute)}
+.srow.sub{border-top:0;padding-top:0;justify-content:flex-start;flex-wrap:wrap;font-size:14px;color:var(--mute)}
+.srow.sub label{display:flex;align-items:center;gap:8px}
+.srow.sub input{width:auto;min-width:120px}
+.srow.off-sub{display:none}
+.tog{flex:none;min-width:64px;font-weight:800;border-radius:999px}
+.tog.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
+.wk{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px}
+.wk td{padding:8px 4px;border-top:1px solid var(--line);white-space:nowrap}
+.wk td:nth-child(2),.wk td:nth-child(3){text-align:right}
+.wk .rg{color:var(--mute);font-size:12px}
+.wkTop{display:flex;gap:18px;flex-wrap:wrap;font-size:14px}
+.wkTop .big{font-size:24px;font-weight:800;display:block;white-space:nowrap}
+.counts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.counts span{font-size:13px;padding:4px 10px;border-radius:999px;background:#0f1115;border:1px solid var(--line)}
+.hits{margin:10px 0 0;padding-left:18px;font-size:13px;color:var(--blue)}
 </style>
 </head>
 <body>
@@ -85,6 +105,16 @@ button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
 
   <div class="grid" id="cards"></div>
 
+  <section id="weekSec" hidden>
+    <h2>This week</h2>
+    <div class="panel">
+      <div class="wkTop" id="wkTop"></div>
+      <table class="wk"><tbody id="wkRows"></tbody></table>
+      <div class="counts" id="wkCounts"></div>
+      <ul class="hits" id="wkHits"></ul>
+    </div>
+  </section>
+
   <section>
     <h2>Add a coin</h2>
     <div class="panel">
@@ -97,17 +127,26 @@ button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
   </section>
 
   <section>
-    <h2>Alerts</h2>
-    <div class="panel row">
-      <button id="alertBtn" type="button">Move &amp; signal alerts on</button>
-      <button id="watchBtn" type="button">Stop background watching</button>
-      <label for="thr" style="font-size:14px;color:var(--mute)">Log a move every</label>
-      <select id="thr">
-        <option value="0.5">0.5%</option><option value="1">1%</option>
-        <option value="2">2%</option><option value="3">3%</option><option value="5">5%</option>
-      </select>
+    <h2>Alerts &amp; schedule</h2>
+    <div class="panel set">
+      <div class="srow"><div><b>Rises, dips &amp; signals</b><span>A coin moves past your step, or its signal changes</span></div><button class="tog" type="button" id="alertBtn">On</button></div>
+      <div class="srow sub"><label for="thr">Log a move every</label>
+        <select id="thr"><option value="0.5">0.5%</option><option value="1">1%</option><option value="2">2%</option><option value="3">3%</option><option value="5">5%</option></select></div>
+
+      <div class="srow"><div><b>Big move warning</b><span>A coin jumps or drops fast within one hour</span></div><button class="tog" type="button" data-key="bigOn">On</button></div>
+      <div class="srow sub" data-for="bigOn"><label>Warn at
+        <select data-cfg="bigPct"><option value="3">3% in an hour</option><option value="5">5% in an hour</option><option value="10">10% in an hour</option></select></label></div>
+
+      <div class="srow"><div><b>Morning &amp; evening check</b><span>All prices, 24h change and signals at set times</span></div><button class="tog" type="button" data-key="dailyOn">Off</button></div>
+      <div class="srow sub" data-for="dailyOn"><label>Morning <input type="time" data-cfg="morning"></label><label>Evening <input type="time" data-cfg="evening"></label></div>
+
+      <div class="srow"><div><b>Quiet hours</b><span>Mutes alerts overnight. Price alerts you set still come through.</span></div><button class="tog" type="button" data-key="quietOn">On</button></div>
+      <div class="srow sub" data-for="quietOn"><label>From <input type="time" data-cfg="quietStart"></label><label>To <input type="time" data-cfg="quietEnd"></label></div>
+
+      <div class="srow"><div><b>Weekly summary</b><span>Sundays at 7 PM: your week in one notification</span></div><button class="tog" type="button" data-key="weeklyOn">On</button></div>
+
+      <div class="srow"><div><b>Background watching</b><span>Keeps prices and alerts running with the app closed</span></div><button class="tog" type="button" id="watchBtn">On</button></div>
     </div>
-    <p class="msg">Price alerts you set on a coin always notify you once, then clear themselves.</p>
   </section>
 
   <section>
@@ -219,7 +258,7 @@ function render(s){
   if(!s.watching){st.className='pill bad';tx.textContent='Paused'}
   else if(s.connected){st.className='pill live';tx.textContent='Live'}
   else{st.className='pill bad';tx.textContent='Reconnecting…'}
-  document.getElementById('watchBtn').textContent=s.watching?'Stop background watching':'Start background watching';
+  const wb=document.getElementById('watchBtn');wb.textContent=s.watching?'On':'Off';wb.classList.toggle('on',!!s.watching);
 
   for(const k of s.coins){
     const p=document.getElementById('p-'+k.sym),prev=last[k.id];
@@ -257,7 +296,28 @@ function render(s){
     spark(k);
   }
   portfolio(s.coins);
-  if(s.historyVersion!==histVer){histVer=s.historyVersion;renderLog()}
+  if(s.historyVersion!==histVer){histVer=s.historyVersion;renderLog();renderWeek()}
+}
+
+const pctTxt=v=>(v>=0?'+':'−')+Math.abs(v).toFixed(1)+'%';
+const sigWord=k=>k==='buy'?'Buy zone':k==='sell'?'Sell zone':'Hold';
+function renderWeek(){
+  let w={};try{w=JSON.parse(N.summary())}catch(e){}
+  const sec=document.getElementById('weekSec');
+  if(!w.coins||!w.coins.length){sec.hidden=true;return}
+  sec.hidden=false;
+  const top=[];
+  if(w.portfolio!=null)top.push(`<span>Portfolio<span class="big ${w.portfolioChange>=0?'up':'dn'}">${signed(w.portfolioChange)}</span></span>`);
+  if(w.best&&w.coins.length>1)top.push(`<span>Best<span class="big up">${esc(w.best)} ${pctTxt(w.bestPct)}</span></span>`,`<span>Worst<span class="big ${w.worstPct>=0?'up':'dn'}">${esc(w.worst)} ${pctTxt(w.worstPct)}</span></span>`);
+  document.getElementById('wkTop').innerHTML=top.join('');
+  document.getElementById('wkRows').innerHTML=w.coins.map(c=>`<tr>
+    <td><b>${esc(c.sym)}</b><div class="rg">${fmt(c.low,c.dp)} – ${fmt(c.high,c.dp)}</div></td>
+    <td class="${c.pct>=0?'up':'dn'}"><b>${pctTxt(c.pct)}</b>${c.valueChange!=null?`<div class="rg">${signed(c.valueChange)}</div>`:''}</td>
+    <td>${sigWord(c.signal)}</td></tr>`).join('');
+  const k=w.counts||{};
+  document.getElementById('wkCounts').innerHTML=[['up','ups'],['dn','dips'],['sg','signal changes'],['bg','big moves'],['tg','price alerts hit']]
+    .map(([key,l])=>`<span>${k[key]||0} ${l}</span>`).join('');
+  document.getElementById('wkHits').innerHTML=(w.alertsHit||[]).slice(0,5).map(t=>`<li>${esc(t)}</li>`).join('');
 }
 
 function renderLog(){
@@ -268,7 +328,7 @@ function renderLog(){
   ul.innerHTML=items.map(e=>{
     const d=new Date(e.t);
     const when=d.toLocaleDateString([], {month:'short',day:'numeric'})+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
-    const ic={up:'▲',dn:'▼',sg:'!',tg:'◎'}[e.type]||'•';
+    const ic={up:'▲',dn:'▼',sg:'!',tg:'◎',bg:'⚡'}[e.type]||'•';
     return `<li><span class="ic ${esc(e.type)}">${ic}</span><span>${esc(e.text)}</span><span class="t">${when}</span></li>`;
   }).join('');
 }
@@ -284,9 +344,27 @@ if(!N){
   thr.addEventListener('change',()=>N.setThreshold(Number(thr.value)));
 
   const aBtn=document.getElementById('alertBtn');
-  const paintA=()=>{const on=N.alertsOn();aBtn.textContent=on?'Move & signal alerts on':'Move & signal alerts off';aBtn.classList.toggle('on',on)};
+  const paintA=()=>{const on=N.alertsOn();aBtn.textContent=on?'On':'Off';aBtn.classList.toggle('on',on)};
   paintA();
   aBtn.addEventListener('click',()=>{N.setAlerts(!N.alertsOn());paintA()});
+
+  // schedule settings
+  let cfg={};
+  const paintCfg=()=>{
+    try{cfg=JSON.parse(N.settings())}catch(e){}
+    document.querySelectorAll('[data-key]').forEach(b=>{const on=cfg[b.dataset.key]==='1';b.textContent=on?'On':'Off';b.classList.toggle('on',on)});
+    document.querySelectorAll('[data-for]').forEach(r=>r.classList.toggle('off-sub',cfg[r.dataset.for]!=='1'));
+    document.querySelectorAll('[data-cfg]').forEach(i=>{if(document.activeElement!==i)i.value=cfg[i.dataset.cfg]||''});
+  };
+  paintCfg();
+  document.querySelectorAll('[data-key]').forEach(b=>b.addEventListener('click',()=>{
+    N.setSetting(b.dataset.key,cfg[b.dataset.key]==='1'?'0':'1');paintCfg();
+  }));
+  document.querySelectorAll('[data-cfg]').forEach(i=>i.addEventListener('change',()=>{
+    if(i.value)N.setSetting(i.dataset.cfg,i.value);paintCfg();
+  }));
+  renderWeek();
+  setInterval(renderWeek,60000);
 
   document.getElementById('watchBtn').addEventListener('click',()=>{
     if(lastState&&lastState.watching)N.stopWatching();else N.startWatching();
