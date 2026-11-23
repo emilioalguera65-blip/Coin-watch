@@ -249,8 +249,8 @@ class CoinService : Service() {
         var changedTo: Signal? = null
         synchronized(Hub) {
             val price = st.price ?: return
-            val sig = Indicators.analyse(st.closes, price) ?: return
             val prev = st.signal?.kind
+            val sig = Indicators.analyse(st.closes, price, prev) ?: return
             st.signal = sig
             if (prev != null && prev != sig.kind) changedTo = sig
         }
