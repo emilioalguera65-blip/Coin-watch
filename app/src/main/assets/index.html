@@ -86,6 +86,20 @@ button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
 .counts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .counts span{font-size:13px;padding:4px 10px;border-radius:999px;background:#0f1115;border:1px solid var(--line)}
 .hits{margin:10px 0 0;padding-left:18px;font-size:13px;color:var(--blue)}
+.tabs{display:flex;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:14px}
+.tabs button{flex:1;border:0;background:transparent;font-weight:700;color:var(--mute)}
+.tabs button[aria-selected=true]{background:#262b35;color:var(--ink)}
+.mode{font-size:12px;font-weight:800;padding:3px 9px;border-radius:6px;margin-left:8px;vertical-align:middle}
+.mode.paper{background:#60a5fa22;color:var(--blue)}.mode.live{background:#ef444422;color:var(--dn)}
+.bstate{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bstate b{display:block}.bstate span{font-size:13px;color:var(--mute)}
+.pos li,.btr li{grid-template-columns:auto 1fr auto}
+.ic.buy{background:#22c55e22;color:var(--up)}.ic.sell{background:#ef444422;color:var(--dn)}
+.sm{display:block;font-size:12px;color:var(--mute)}
+.notes{display:grid;gap:6px;font-size:14px;margin-top:4px}
+.notes div{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:6px}
+.notes div:first-child{border-top:0}
+.notes span:last-child{color:var(--mute);text-align:right}
 </style>
 </head>
 <body>
@@ -95,6 +109,12 @@ button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
     <span class="pill" id="status"><span class="dot"></span><span id="statusTxt">Connecting…</span></span>
   </header>
 
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="prices" aria-selected="true">Prices</button>
+    <button type="button" role="tab" data-tab="bot" aria-selected="false">Bot</button>
+  </nav>
+
+  <div id="view-prices">
   <div class="port" id="port" hidden>
     <div class="lbl">My portfolio</div>
     <div class="total" id="pTotal">—</div>
@@ -158,6 +178,53 @@ button.on{background:#22c55e22;border-color:var(--up);color:var(--up)}
   </section>
 
   <p class="note">Prices stream live from Coinbase, even with the app closed, while background watching is on. Signals come from RSI, Bollinger Bands and moving averages on hourly candles. They are rules of thumb, not financial advice — a coin can keep falling after a "buy" signal and keep rising after a "sell" one. Holdings stay on this phone.</p>
+  </div>
+
+  <div id="view-bot" hidden>
+    <div class="port" id="bSum" hidden>
+      <div class="lbl">Bot balance<span class="mode paper" id="bMode">PRACTICE</span></div>
+      <div class="total" id="bTotal">—</div>
+      <div class="sub"><span>Total P/L <b id="bPl">—</b></span><span>Today <b id="bDay">—</b></span><span>Fees <b id="bFees">—</b></span></div>
+      <div class="sub" style="color:var(--mute)"><span id="bStart"></span><span id="bWl"></span></div>
+    </div>
+
+    <div class="panel bstate" id="bCtl" hidden>
+      <div><b id="bState">—</b><span id="bUpd"></span></div>
+      <button type="button" id="bPause">Pause</button>
+    </div>
+
+    <section id="bPosSec" hidden>
+      <h2>Open trades</h2>
+      <div class="panel"><ul class="log pos" id="bPos" style="margin:0"></ul></div>
+    </section>
+
+    <section id="bNoteSec" hidden>
+      <h2>What it's watching</h2>
+      <div class="panel"><div class="notes" id="bNotes"></div></div>
+    </section>
+
+    <section id="bTrSec" hidden>
+      <h2>Recent trades</h2>
+      <div class="panel"><ul class="log btr" id="bTrades" style="margin:0"></ul></div>
+    </section>
+
+    <section>
+      <h2>Connect to bot</h2>
+      <div class="panel">
+        <details id="bConnBox">
+          <summary id="bConnSum">Set up connection</summary>
+          <form class="form" id="bForm">
+            <label class="full">PC address<input id="bAddr" placeholder="like 192.168.1.20" autocomplete="off" autocapitalize="none"></label>
+            <label class="full">Token<input id="bTok" placeholder="shown when the bot starts" autocomplete="off" autocapitalize="none"></label>
+            <button class="primary full" type="submit">Save &amp; connect</button>
+          </form>
+        </details>
+        <div class="msg" id="bMsg"></div>
+      </div>
+    </section>
+
+    <p class="note">The bot runs on your PC, not your phone. Your phone only shows what it's doing and can pause it, and only works on the same Wi-Fi. Pausing stops new buys. Open trades still sell at their profit or loss limits. Past results don't promise future results.</p>
+  </div>
 </div>
 
 <script>
@@ -425,6 +492,84 @@ if(!N){
     renderLog();
   });
   new ResizeObserver(()=>{if(lastState)lastState.coins.forEach(spark)}).observe(document.body);
+}
+
+// ---------- Bot tab ----------
+const B=id=>document.getElementById(id);
+let botTimer=null,botPaused=false;
+const tShort=iso=>{const d=new Date(iso);return isNaN(d)?'':d.toLocaleDateString([], {month:'short',day:'numeric'})+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})};
+const money=v=>v==null||isNaN(v)?'—':fmt(v,2);
+const pdp=v=>v>=100?2:v>=1?4:6;
+function botMsg(t,cls){const m=B('bMsg');m.className='msg'+(cls?' '+cls:'');m.textContent=t||''}
+function setSigned(id,v){const e=B(id);e.textContent=signed(v);e.className=v>=0?'up':'dn'}
+
+function botRefresh(){
+  if(!N.botCall)return;
+  let s;try{s=JSON.parse(N.botCall('status'))}catch(e){s={error:'Bad answer from bot.'}}
+  const shown=['bSum','bCtl','bPosSec','bNoteSec','bTrSec'];
+  if(s.error){
+    botMsg(s.error,'err');
+    if(!JSON.parse(N.botConfig()).url){B('bConnBox').open=true}
+    shown.forEach(i=>B(i).hidden=true);return;
+  }
+  botMsg('Connected','ok');B('bConnSum').textContent='Connection settings';
+  const live=s.mode==='LIVE';
+  const mode=B('bMode');mode.textContent=live?'LIVE':'PRACTICE';mode.className='mode '+(live?'live':'paper');
+  let unreal=0;const pos=Object.entries(s.positions||{});
+  for(const [id,p] of pos){const px=(s.prices||{})[id]??p.entry_price;unreal+=p.qty*px-p.cost_usd}
+  const total=live?s.open_positions_value:(s.cash+s.open_positions_value);
+  B('bTotal').textContent=money(total);
+  setSigned('bPl',s.realized_total+unreal);setSigned('bDay',s.realized_today);
+  B('bFees').textContent=money(s.fees_total);
+  B('bStart').textContent=live?'Value of open trades':'Started with '+money(s.starting_cash);
+  B('bWl').textContent=`${s.wins} wins · ${s.losses} losses`;
+  botPaused=!!s.paused;
+  B('bState').textContent=s.paused?'Paused — no new buys':s.halted_today?'Stopped for today (loss limit)':'Running';
+  B('bState').className=s.paused||s.halted_today?'dn':'up';
+  B('bUpd').textContent='Updated '+tShort(s.updated);
+  const pb=B('bPause');pb.textContent=s.paused?'Resume':'Pause';pb.className=s.paused?'primary':'';
+  B('bPos').innerHTML=pos.length?pos.map(([id,p])=>{
+    const px=(s.prices||{})[id]??p.entry_price,val=p.qty*px,g=val-p.cost_usd,pc=(px/p.entry_price-1)*100;
+    return `<li><span class="ic buy">${esc(id.split('-')[0]).slice(0,3)}</span><span>${money(p.cost_usd)} in at ${fmt(p.entry_price,pdp(p.entry_price))}<span class="sm">now ${fmt(px,pdp(px))} · since ${tShort(p.opened_at*1000)}</span></span><span class="${g>=0?'up':'dn'}" style="text-align:right"><b>${signed(g)}</b><span class="sm">${pc>=0?'+':''}${pc.toFixed(1)}%</span></span></li>`}).join('')
+    :'<li class="empty" style="display:block">No open trades. The bot is waiting for a dip.</li>';
+  const notes=Object.entries(s.notes||{});
+  B('bNotes').innerHTML=notes.map(([id,n])=>`<div><b>${esc(id.split('-')[0])}</b><span>${esc(n)}</span></div>`).join('');
+  let tr=[];try{tr=JSON.parse(N.botCall('trades'))}catch(e){}
+  if(!Array.isArray(tr))tr=[];
+  B('bTrades').innerHTML=tr.length?tr.map(t=>{
+    const buy=t.side==='BUY',px=Number(t.price),pnl=t.pnl!==''?Number(t.pnl):null;
+    return `<li><span class="ic ${buy?'buy':'sell'}">${buy?'B':'S'}</span><span>${buy?'Bought':'Sold'} ${esc(t.product.split('-')[0])} ${money(Number(t.usd))} at ${fmt(px,pdp(px))}<span class="sm">${esc(t.reason)}</span></span><span class="t">${pnl!=null?`<b class="${pnl>=0?'up':'dn'}">${signed(pnl)}</b><br>`:''}${tShort(t.time)}</span></li>`}).join('')
+    :'<li class="empty" style="display:block">No trades yet.</li>';
+  B('bSum').hidden=false;B('bCtl').hidden=false;B('bPosSec').hidden=false;B('bTrSec').hidden=false;
+  B('bNoteSec').hidden=!notes.length;
+}
+
+function showTab(t){
+  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===t)));
+  B('view-prices').hidden=t!=='prices';B('view-bot').hidden=t!=='bot';
+  try{localStorage.setItem('cwTab',t)}catch(e){}
+  clearInterval(botTimer);botTimer=null;
+  if(t==='bot'){botMsg('Connecting…');setTimeout(botRefresh,30);botTimer=setInterval(botRefresh,15000)}
+  else if(lastState)setTimeout(()=>lastState.coins.forEach(spark),0);
+}
+document.querySelector('.tabs').addEventListener('click',ev=>{const b=ev.target.closest('[data-tab]');if(b)showTab(b.dataset.tab)});
+
+if(N&&N.botConfig){
+  const bc=JSON.parse(N.botConfig());
+  B('bAddr').value=bc.url.replace(/^https?:\/\//,'').replace(/:8787$/,'');B('bTok').value=bc.token;
+  B('bForm').addEventListener('submit',ev=>{
+    ev.preventDefault();
+    if(!B('bAddr').value.trim()||!B('bTok').value.trim()){botMsg('Enter both the address and the token.','err');return}
+    N.setBot(B('bAddr').value,B('bTok').value);botMsg('Connecting…');
+    setTimeout(()=>{botRefresh();if(!B('bSum').hidden)B('bConnBox').open=false},30);
+  });
+  B('bPause').addEventListener('click',()=>{
+    const pb=B('bPause');pb.disabled=true;
+    setTimeout(()=>{let r={};try{r=JSON.parse(N.botCall(botPaused?'resume':'pause'))}catch(e){}
+      pb.disabled=false;if(r.error)botMsg(r.error,'err');botRefresh()},30);
+  });
+  let saved='prices';try{saved=localStorage.getItem('cwTab')||'prices'}catch(e){}
+  showTab(saved);
 }
 }
 </script>

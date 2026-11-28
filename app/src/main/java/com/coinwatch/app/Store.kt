@@ -38,6 +38,16 @@ object Store {
         get() = p.getBoolean("alerts", true)
         set(v) { p.edit().putBoolean("alerts", v).apply() }
 
+    // ---------- trading bot connection (PC on the same Wi-Fi) ----------
+
+    var botUrl: String
+        get() = p.getString("botUrl", "") ?: ""
+        set(v) { p.edit().putString("botUrl", v).apply() }
+
+    var botToken: String
+        get() = p.getString("botToken", "") ?: ""
+        set(v) { p.edit().putString("botToken", v).apply() }
+
     // ---------- schedule settings (big moves, daily checks, quiet hours, weekly summary) ----------
 
     private val DEFAULTS = linkedMapOf(

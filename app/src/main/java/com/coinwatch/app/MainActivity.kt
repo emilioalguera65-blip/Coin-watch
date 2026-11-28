@@ -11,8 +11,12 @@ import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.math.BigDecimal
+import java.net.URLEncoder
 
 class MainActivity : Activity() {
 
@@ -104,6 +108,50 @@ class MainActivity : Activity() {
             Store.setTarget(id, null, null)
             Hub.removeCoin(id)
         }
+
+        // ---------- trading bot on the PC ----------
+
+        @JavascriptInterface fun botConfig(): String =
+            JSONObject().put("url", Store.botUrl).put("token", Store.botToken).toString()
+
+        /** Saves the PC address, e.g. "192.168.1.20" or "192.168.1.20:8787". */
+        @JavascriptInterface fun setBot(addr: String, token: String) {
+            var a = addr.trim().removeSuffix("/")
+            if (a.isNotEmpty() && !a.startsWith("http")) a = "http://$a"
+            if (a.isNotEmpty() && !Regex(":\\d+$").containsMatchIn(a)) a += ":8787"
+            Store.botUrl = a
+            Store.botToken = token.trim()
+        }
+
+        /** Calls the bot. path: status | trades | pause | resume. Returns JSON, or {"error": "..."}. */
+        @JavascriptInterface fun botCall(path: String): String {
+            if (path !in setOf("status", "trades", "pause", "resume")) return err("unknown action")
+            if (Store.botUrl.isEmpty()) return err("Enter your PC's address first.")
+            val url = "${Store.botUrl}/$path?token=" + URLEncoder.encode(Store.botToken, "UTF-8")
+            val b = Request.Builder().url(url).header("User-Agent", "CoinWatch/1.0")
+            if (path == "pause" || path == "resume") b.post("".toRequestBody("text/plain".toMediaType()))
+            return try {
+                botClient.newCall(b.build()).execute().use { r ->
+                    when {
+                        r.code == 403 -> err("Wrong token. Copy it from the bot window on your PC.")
+                        !r.isSuccessful -> err("Bot answered with error ${r.code}.")
+                        else -> r.body?.string() ?: err("Empty answer from bot.")
+                    }
+                }
+            } catch (e: Exception) {
+                err("Can't reach the bot. Is it running, and is your phone on the same Wi-Fi?")
+            }
+        }
+
+        private val botClient by lazy {
+            Net.client.newBuilder()
+                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .pingInterval(0, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+
+        private fun err(m: String) = JSONObject().put("error", m).toString()
 
         /** Checks Coinbase lists the coin in US dollars. Returns "" when added, otherwise a message. */
         @JavascriptInterface fun addCoin(raw: String): String {
