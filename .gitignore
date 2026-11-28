@@ -3,3 +3,10 @@ build/
 local.properties
 .idea/
 *.iml
+
+# trading bot runtime files (may hold your token / trades)
+bot/state_*.json
+bot/trades_*.csv
+bot/bot.log
+bot/PAUSE
+bot/__pycache__/

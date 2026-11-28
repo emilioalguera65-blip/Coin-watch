@@ -19,3 +19,8 @@ Each new push makes a new release that installs over the old one.
 - `MainActivity.kt` + `assets/index.html` – the screen (a WebView drawing what the service sends).
 
 Signals are rules of thumb, not financial advice.
+
+## Auto-trading bot (`bot/` folder)
+A Coinbase trading bot that runs on a PC and shows up in the app's **Bot** tab.
+It starts in practice mode (fake money, real prices). See `bot/README.md` to set it up.
+Trading crypto can lose money. The bot's rules are not financial advice.
